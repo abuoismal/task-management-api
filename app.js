@@ -6,6 +6,7 @@ const authRoute = require("./routes/auth")
 const app = express()
 const bodyParser = require("body-parser")
 const { connectDB, isDBConnected, dbState } = require('./util/database')
+const { isDemoMode } = require('./util/config')
 const multer = require('multer')
 const path = require("path")
 const swaggerUi = require('swagger-ui-express');
@@ -52,12 +53,19 @@ app.use('/images', express.static(path.join(__dirname, 'images')));
 
 // Liveness: the process is up. Always 200 while the server runs.
 app.get('/health', (req, res) => {
-  res.status(200).json({ status: 'ok', db: dbState() });
+  res.status(200).json({
+    status: 'ok',
+    mode: isDemoMode() ? 'demo' : 'mongo',
+    db: isDemoMode() ? 'demo-in-memory' : dbState(),
+  });
 });
 
 // Readiness: 200 only when MongoDB is connected, 503 otherwise.
 // Point the platform health check (e.g. Render) at this path.
 app.get('/health/ready', (req, res) => {
+  if (isDemoMode()) {
+    return res.status(200).json({ status: 'ready', mode: 'demo', db: 'demo-in-memory' });
+  }
   if (isDBConnected()) {
     return res.status(200).json({ status: 'ready', db: dbState() });
   }
@@ -66,6 +74,7 @@ app.get('/health/ready', (req, res) => {
 
 // Fail fast with a clear 503 instead of hanging when the DB is down.
 const requireDB = (req, res, next) => {
+  if (isDemoMode()) return next();
   if (!isDBConnected()) {
     return res.status(503).json({ message: 'Database unavailable' });
   }
@@ -86,4 +95,8 @@ app.use((error, req, res, next) => {
 app.listen(port, () => {
   console.log(`Server listening on port ${port}`);
 });
-connectDB();
+if (isDemoMode()) {
+  console.log('Demo mode: in-memory data, seeded demo accounts (see README). Data resets on restart.');
+} else {
+  connectDB();
+}

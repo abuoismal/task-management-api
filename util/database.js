@@ -9,6 +9,10 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // must stay up so /health can report the database state instead of the
 // process hanging silently before app.listen (the old behavior).
 const connectDB = async () => {
+  if (!process.env.MONGO_URL) {
+    console.log('MONGO_URL not set: running in demo mode with in-memory data.');
+    return false;
+  }
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     try {
       await mongoose.connect(process.env.MONGO_URL, {

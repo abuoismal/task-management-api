@@ -1,191 +1,148 @@
-
-const {validationResult} = require('express-validator')
+const { validationResult } = require('express-validator');
 const User = require('../models/users');
-const bcrypt = require("bcryptjs")
-const jwt = require('jsonwebtoken')
-exports.login = (req , res , next) => {
-    let userLogedIn;
-    const error = validationResult(req);
-    if(!error.isEmpty()) {
-        const err = new Error("Validation Failed");
-        err.StatusCode = 422;
-        err.data = error.array()
-        throw err
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { isDemoMode, getJwtSecret } = require('../util/config');
+const demo = require('../util/demo-store');
+
+const signToken = (user) =>
+  jwt.sign({ email: user.email, userId: user._id.toString() }, getJwtSecret(), {
+    expiresIn: '1h',
+  });
+
+const fail = (next, message, statusCode) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  next(err);
+};
+
+exports.login = async (req, res, next) => {
+  const error = validationResult(req);
+  if (!error.isEmpty()) {
+    const err = new Error('Validation Failed');
+    err.statusCode = 422;
+    err.data = error.array();
+    return next(err);
+  }
+  const { email, password, role } = req.body;
+  try {
+    const user = isDemoMode()
+      ? demo.users.find((u) => u.email === email)
+      : await User.findOne({ email });
+    if (!user) return fail(next, 'A user with this email could be not found', 401);
+    const matched = await bcrypt.compare(password, user.password);
+    if (!matched) return fail(next, 'Wrong password', 401);
+    if (role && user.role !== role) return fail(next, 'Invalid User Role', 401);
+    if (user.role === 'user' && user.status !== 'Active') {
+      return fail(next, 'Your Account is In-Active .. Please Contact with Adminstrator', 401);
     }
+    res.status(200).json({ userId: user._id.toString(), token: signToken(user) });
+  } catch (err) {
+    if (!err.statusCode) err.statusCode = 500;
+    next(err);
+  }
+};
 
-    const email = req.body.email;
-    const password = req.body.password;
-    const role = req.body.role;
-
-    User.findOne({email:email}).then(user => {
-        if(!user) {
-            const err = new Error("A user with this email could be not found");
-            err.StatusCode = 401;
-            throw err
-        }
-        userLogedIn = user
-        return bcrypt.compare(password , user.password);
-    }).then(loged => {
-        if(!loged) {
-            const err = new Error("Invalid Password");
-            err.StatusCode = 401;
-            throw err
-        }
-        if(userLogedIn.role == role) return userLogedIn
-    }).then(checkRole => {
-        if(!checkRole) {
-            const err = new Error("Invalid User Role");
-            err.StatusCode = 401;
-            throw err
-        }
-        return  checkRole
-      
-    }).then(finalUser => {
-        if(finalUser) {
-            if(userLogedIn.role == 'user' && userLogedIn.status !== 'Active') {
-                const err = new Error("Your Account is In-Active .. Please Contact with Adminstrator");
-                err.StatusCode = 401;
-                throw err
-            }else {
-                let token = jwt.sign({
-                    email:userLogedIn.email,
-                    userId : userLogedIn._id.toString()
-                },"MohamedYossryFaxil" , {expiresIn:"1h"})
-                res.status(200).json({
-                    userId: userLogedIn._id.toString(),
-                    token:token
-                }) 
-            }
-            
-        }
-    }) .catch(err => {
-        if(!err.statusCode) {
-            err.statusCode = 500
-        }
-        next(err)
-    })
-}
-
-exports.register = (req , res , next) => {
-    let userLogedIn;
-    const error = validationResult(req);
-    if(!error.isEmpty()) {
-        const err = new Error("Validation Failed");
-        err.StatusCode = 422;
-        err.data = error.array()
-        throw err
+exports.register = async (req, res, next) => {
+  const error = validationResult(req);
+  if (!error.isEmpty()) {
+    const err = new Error('Validation Failed');
+    err.statusCode = 422;
+    err.data = error.array();
+    return next(err);
+  }
+  const { email, username, password } = req.body;
+  try {
+    const existing = isDemoMode()
+      ? demo.users.find((u) => u.email === email)
+      : await User.findOne({ email });
+    if (existing) return fail(next, 'A user with this email already exist', 400);
+    const hash = await bcrypt.hash(password, 12);
+    let user;
+    if (isDemoMode()) {
+      user = {
+        _id: demo.nextId('demo-user'),
+        username,
+        email,
+        password: hash,
+        role: 'user',
+        status: 'Active',
+        assignedTasks: 0,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      demo.users.push(user);
+    } else {
+      user = await new User({ email, password: hash, username }).save();
     }
+    res.status(201).json({ userId: user._id.toString(), token: signToken(user) });
+  } catch (err) {
+    if (!err.statusCode) err.statusCode = 500;
+    next(err);
+  }
+};
 
-    const email = req.body.email;
-    const username = req.body.username;
-    const password = req.body.password;
-    User.findOne({email:email}).then(user => {
-        if(user) {
-            const err = new Error("A user with this email already exist");
-            err.StatusCode = 400;
-            throw err
-        }else {
-            return user;
-        }
-    }).then(result => {
-        if(!result) {
-            bcrypt.hash(password , 12).then(hashResult => {
-                let newUser = new User({
-                    email:email,
-                    password:hashResult,
-                    username:username
-                })
-                newUser.save().then(success => {
-                    let token = jwt.sign({
-                        email:email,
-                        userId : success._id.toString()
-                    },"MohamedYossryFaxil" , {expiresIn:"1h"})
-                    res.status(201).json({
-                        userId: success._id.toString(),
-                        token:token
-                    })
-                })
-            })
-        }
-    }).catch(err => {
-        if(!err.statusCode) {
-            err.statusCode = 500
-        }
-        next(err)
-    })
-}
+exports.getUsers = async (req, res, next) => {
+  const { page, limit } = req.query;
+  try {
+    if (isDemoMode()) {
+      const filtered = demo.users.filter(
+        (u) => u._id !== req.userData.userId && demo.matchesFilter(u, res.locals.userfilter)
+      );
+      return res.status(200).json({
+        users: demo.paginate(filtered, page, limit).map(demo.publicUser),
+        totalItems: filtered.length,
+      });
+    }
+    const query = { ...res.locals.userfilter, _id: { $ne: req.userData.userId } };
+    const totalItems = await User.find(query).countDocuments();
+    const users = await User.find(query)
+      .select('-password')
+      .sort({ updatedAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit);
+    res.status(200).json({ users, totalItems });
+  } catch (err) {
+    next(err);
+  }
+};
 
-exports.getUsers = (req , res , next) => {
-    let currentPage = req.query.page,
-    limit = req.query.limit;
-    User.find( {
-        ...res.locals.userfilter ,
-        _id: {
-            $ne:req.userData.userId
-        }
-    }).countDocuments().then(search => {
-        totalItems = search;
-        return User.find({
-            ...res.locals.userfilter ,
-            _id: {
-                $ne:req.userData.userId
-            }
-        }).select('-password').sort({ updatedAt: -1 }).skip((currentPage - 1) * limit).limit(limit)
-       
-    }).then(result => {
-        if (!result) {
-            const error = new Error("No Users Found")
-            error.statusCode = 200;
-            throw error
-        } else {
-            res.status(200).json({
-                users: result,
-                totalItems: totalItems
-            })
-        }
-    }).catch(err => {
-        const error = new Error("No Users Found")
-        error.statusCode = 400
-        throw error
-    })
-}
+exports.deleteUser = async (req, res, next) => {
+  try {
+    if (isDemoMode()) {
+      const index = demo.users.findIndex((u) => u._id === req.params.id);
+      if (index === -1) return fail(next, 'No User Found With This ID...', 404);
+      demo.users.splice(index, 1);
+      return res.status(200).json({ massage: 'User Deleted Successfully' });
+    }
+    const user = await User.findById(req.params.id);
+    if (!user) return fail(next, 'No User Found With This ID...', 404);
+    await User.findByIdAndRemove(req.params.id);
+    res.status(200).json({ massage: 'User Deleted Successfully' });
+  } catch (err) {
+    next(err);
+  }
+};
 
-
-exports.deleteUser = (req, res, next) => {
-    User.findById(req.params.id).then(result => {
-        if (!result) {
-            let error = new Error("No Task Found With This ID...")
-            error.statusCode = 404;
-            throw error
-        }
-    }).then(status => {
-        User.findByIdAndRemove(req.params.id).then(result => {
-            res.status(200).json({ massage: "User Deleted Successfully" })
-        })
-    })
-
-}
-
-exports.changeUserStatus = (req , res , next) => {
-
-    let userId = req.body.id,
-        currentStatus = req.body.status;
-
-        User.findById(userId).then(result => {
-           if(!result) {
-            const err = new Error("A user with this email could be not found");
-            err.StatusCode = 401;
-            throw err
-           } 
-           User.findByIdAndUpdate(userId).then(user => {
-            user.status = (currentStatus == "Active") ? "In-Active" : "Active"
-            return user.save()
-           
-           }).then(success => {
-                res.status(200).json({
-                    user: success,
-                    massage:"User Status Changed Successfully"
-                })
-           })
-        })
-}
+exports.changeUserStatus = async (req, res, next) => {
+  const { id, status } = req.body;
+  try {
+    if (isDemoMode()) {
+      const user = demo.users.find((u) => u._id === id);
+      if (!user) return fail(next, 'A user with this email could be not found', 401);
+      user.status = status === 'Active' ? 'In-Active' : 'Active';
+      user.updatedAt = new Date().toISOString();
+      return res.status(200).json({
+        user: demo.publicUser(user),
+        massage: 'User Status Changed Successfully',
+      });
+    }
+    const user = await User.findById(id);
+    if (!user) return fail(next, 'A user with this email could be not found', 401);
+    user.status = status === 'Active' ? 'In-Active' : 'Active';
+    const saved = await user.save();
+    res.status(200).json({ user: saved, massage: 'User Status Changed Successfully' });
+  } catch (err) {
+    next(err);
+  }
+};
